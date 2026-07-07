@@ -1,15 +1,40 @@
 // services/auth/authRoutes.js — OTP-based authentication for hosts
+import { randomBytes, randomInt } from 'crypto';
 import jwt from 'jsonwebtoken';
 import db from '../db.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sendSMS } from '../sms.js';
 
-const JWT_SECRET = config.admin.secret || 'magen-shachen-secret';
+let JWT_SECRET = config.auth.jwtSecret;
+if (!JWT_SECRET) {
+  JWT_SECRET = randomBytes(32).toString('hex');
+  logger.warn('JWT_SECRET/ADMIN_SECRET not set — using a random per-boot secret. Host tokens will be invalidated on every restart. Set JWT_SECRET in .env.');
+}
 const OTP_EXPIRY_MINUTES = 5;
 
+// OTP abuse guards (in-memory — single-process app)
+const OTP_SEND_MAX_PER_PHONE = 3;    // per 10 minutes, only enforced when SMS are real
+const OTP_VERIFY_MAX_FAILS  = 8;     // per phone per 15 minutes
+const verifyFails = new Map();       // phone -> { count, resetAt }
+
+function tooManyVerifyFails(phone) {
+  const entry = verifyFails.get(phone);
+  if (!entry || Date.now() > entry.resetAt) return false;
+  return entry.count >= OTP_VERIFY_MAX_FAILS;
+}
+
+function recordVerifyFail(phone) {
+  const entry = verifyFails.get(phone);
+  if (!entry || Date.now() > entry.resetAt) {
+    verifyFails.set(phone, { count: 1, resetAt: Date.now() + 15 * 60 * 1000 });
+  } else {
+    entry.count++;
+  }
+}
+
 function generateOTP() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(randomInt(100000, 1000000));
 }
 
 function normalizePhone(phone) {
@@ -17,6 +42,11 @@ function normalizePhone(phone) {
   if (p.startsWith('+972')) p = '0' + p.slice(4);
   else if (p.startsWith('972')) p = '0' + p.slice(3);
   return p;
+}
+
+// Israeli mobile numbers only — also blocks SMS pumping to arbitrary international numbers
+function isValidIsraeliMobile(phone) {
+  return /^05\d{8}$/.test(phone);
 }
 
 export function registerAuthRoutes(app) {
@@ -27,11 +57,32 @@ export function registerAuthRoutes(app) {
     if (!phone) return reply.code(400).send({ error: 'מספר טלפון נדרש' });
 
     const normalized = normalizePhone(phone);
-    const code = generateOTP();
-    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
+    if (!isValidIsraeliMobile(normalized)) {
+      return reply.code(400).send({ error: 'מספר נייד ישראלי לא תקין' });
+    }
 
-    // Save OTP
-    db.prepare(`INSERT INTO otp_codes (phone, code, expires_at) VALUES (?, ?, ?)`).run(normalized, code, expiresAt);
+    // Rate limit real SMS sends per phone (SMS costs money; DRY_RUN is exempt so dev/tests flow freely)
+    if (!config.dryRun) {
+      const recent = db.prepare(`
+        SELECT COUNT(*) as c FROM otp_codes
+        WHERE phone = ? AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes')
+      `).get(normalized).c;
+      if (recent >= OTP_SEND_MAX_PER_PHONE) {
+        return reply.code(429).send({ error: 'יותר מדי בקשות קוד, נסה שוב בעוד מספר דקות' });
+      }
+    }
+
+    const code = generateOTP();
+
+    // Save OTP — expires_at must use the same strftime format the schema uses,
+    // so string comparison against "now" stays correct
+    db.prepare(`
+      INSERT INTO otp_codes (phone, code, expires_at)
+      VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now','+${OTP_EXPIRY_MINUTES} minutes'))
+    `).run(normalized, code);
+
+    // Opportunistic cleanup — the table would otherwise grow forever
+    db.prepare(`DELETE FROM otp_codes WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')`).run();
 
     // In DRY_RUN mode, log the code instead of sending SMS
     if (config.dryRun) {
@@ -58,16 +109,22 @@ export function registerAuthRoutes(app) {
 
     const normalized = normalizePhone(phone);
 
+    if (tooManyVerifyFails(normalized)) {
+      return reply.code(429).send({ error: 'יותר מדי ניסיונות שגויים, נסה שוב בעוד רבע שעה' });
+    }
+
     // Find valid OTP
     const otp = db.prepare(`
       SELECT * FROM otp_codes
-      WHERE phone = ? AND code = ? AND used = 0 AND expires_at > datetime('now')
+      WHERE phone = ? AND code = ? AND used = 0 AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now')
       ORDER BY created_at DESC LIMIT 1
-    `).get(normalized, code);
+    `).get(normalized, String(code));
 
     if (!otp) {
+      recordVerifyFail(normalized);
       return reply.code(401).send({ error: 'קוד שגוי או שפג תוקפו' });
     }
+    verifyFails.delete(normalized);
 
     // Mark OTP as used
     db.prepare('UPDATE otp_codes SET used = 1 WHERE _id = ?').run(otp._id);

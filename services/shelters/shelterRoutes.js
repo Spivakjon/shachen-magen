@@ -1,6 +1,7 @@
 // services/shelters/shelterRoutes.js — Shelter CRUD + public nearby search
 import db from '../db.js';
 import { hostAuth } from '../auth/authRoutes.js';
+import { adminGuard } from '../admin/adminGuard.js';
 import { logger } from '../../core/logger.js';
 
 export function registerShelterRoutes(app) {
@@ -189,7 +190,7 @@ export function registerShelterRoutes(app) {
     const seekersOnWay = db.prepare(`
       SELECT COUNT(*) as c FROM seeker_events
       WHERE host_id = ? AND event_type = 'on_my_way'
-      AND created_at > datetime('now', '-10 minutes')
+      AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes')
     `).get(hostId).c;
 
     return { activations, seekersHelped, seekersOnWay };
@@ -199,12 +200,12 @@ export function registerShelterRoutes(app) {
   // ADMIN — Dashboard endpoints
   // ═══════════════════════════════════════
 
-  app.get('/api/admin/hosts', async () => {
+  app.get('/api/admin/hosts', { preHandler: adminGuard }, async () => {
     const hosts = db.prepare('SELECT * FROM hosts ORDER BY created_at DESC').all();
     return { hosts };
   });
 
-  app.get('/api/admin/stats', async () => {
+  app.get('/api/admin/stats', { preHandler: adminGuard }, async () => {
     const totalHosts = db.prepare('SELECT COUNT(*) as c FROM hosts').get().c;
     const activeHosts = db.prepare('SELECT COUNT(*) as c FROM hosts WHERE is_active = 1').get().c;
     const totalAlerts = db.prepare('SELECT COUNT(*) as c FROM alerts').get().c;
@@ -213,17 +214,17 @@ export function registerShelterRoutes(app) {
     return { totalHosts, activeHosts, totalAlerts, totalActivations, totalSeekerEvents };
   });
 
-  app.put('/api/admin/hosts/:id/approve', async (request) => {
+  app.put('/api/admin/hosts/:id/approve', { preHandler: adminGuard }, async (request) => {
     db.prepare('UPDATE hosts SET is_approved = 1 WHERE _id = ?').run(parseInt(request.params.id));
     return { success: true };
   });
 
-  app.put('/api/admin/hosts/:id/block', async (request) => {
+  app.put('/api/admin/hosts/:id/block', { preHandler: adminGuard }, async (request) => {
     db.prepare('UPDATE hosts SET is_approved = 0, is_active = 0 WHERE _id = ?').run(parseInt(request.params.id));
     return { success: true };
   });
 
-  app.get('/api/admin/recent-activations', async () => {
+  app.get('/api/admin/recent-activations', { preHandler: adminGuard }, async () => {
     const activations = db.prepare(`
       SELECT sa.*, h.name as host_name
       FROM shelter_activations sa
@@ -233,7 +234,7 @@ export function registerShelterRoutes(app) {
     return { activations };
   });
 
-  app.get('/api/admin/recent-events', async () => {
+  app.get('/api/admin/recent-events', { preHandler: adminGuard }, async () => {
     const events = db.prepare(`
       SELECT se.*, h.name as host_name
       FROM seeker_events se

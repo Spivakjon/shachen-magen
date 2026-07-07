@@ -161,7 +161,10 @@ async function sendDrillAlert() {
   try {
     const res = await fetch('/api/alerts/test', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${localStorage.getItem('sd_auth_token') || ''}`,
+      },
       body: JSON.stringify({ cities, type: 1, timeToShelter }),
     });
     const data = await res.json();
@@ -173,7 +176,10 @@ async function sendDrillAlert() {
 
 async function stopDrillAlert() {
   try {
-    const res = await fetch('/api/alerts/stop', { method: 'POST' });
+    const res = await fetch('/api/alerts/stop', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${localStorage.getItem('sd_auth_token') || ''}` },
+    });
     const data = await res.json();
     if (data.success) await loadAll();
   } catch (err) {

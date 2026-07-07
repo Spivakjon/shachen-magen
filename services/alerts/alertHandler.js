@@ -2,6 +2,7 @@
 import db from '../db.js';
 import { logger } from '../../core/logger.js';
 import { config } from '../../core/config.js';
+import { adminGuard } from '../admin/adminGuard.js';
 import { sendPushToHosts } from '../push/pushService.js';
 
 // Alert type mapping from Pikud HaOref
@@ -78,8 +79,23 @@ export async function handleNewAlert(alerts) {
     manualNotified: manualHosts.length,
   }, 'Alert handled');
 
-  // Schedule auto-deactivation after 10 minutes
-  setTimeout(() => deactivateAlert(alertId), 10 * 60 * 1000);
+  // Schedule auto-deactivation (config: ALERT_AUTO_DEACTIVATE_MIN)
+  setTimeout(() => deactivateAlert(alertId), config.alerts.autoDeactivateMinutes * 60 * 1000);
+}
+
+// Close alerts that outlived their auto-deactivation window — the setTimeout above
+// is lost on a server restart, so the poller calls this periodically as a backstop
+export function sweepStaleAlerts() {
+  const stale = db.prepare(`
+    SELECT _id FROM alerts
+    WHERE ended_at IS NULL
+      AND started_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-' || ? || ' minutes')
+  `).all(config.alerts.autoDeactivateMinutes);
+
+  for (const a of stale) {
+    logger.info({ alertId: a._id }, 'Sweeping stale alert (missed auto-deactivation)');
+    deactivateAlert(a._id);
+  }
 }
 
 function deactivateAlert(alertId) {
@@ -138,8 +154,8 @@ export function registerAlertRoutes(app) {
     return { alert: alert || null };
   });
 
-  // Manual trigger for testing / drill
-  app.post('/api/alerts/test', async (request) => {
+  // Manual trigger for testing / drill — pushes real notifications to hosts, admin only
+  app.post('/api/alerts/test', { preHandler: adminGuard }, async (request) => {
     const { cities, type, timeToShelter } = request.body || {};
     await handleNewAlert([{
       id: `drill-${Date.now()}`,
@@ -235,7 +251,7 @@ export function registerAlertRoutes(app) {
     return { cities: config.alerts.monitoredCities, dbCities };
   });
 
-  app.post('/api/alerts/cities', async (request) => {
+  app.post('/api/alerts/cities', { preHandler: adminGuard }, async (request) => {
     const { name, name_en, lat, lng, time_to_shelter } = request.body || {};
     if (!name) return { error: 'name required' };
     db.prepare(`INSERT OR IGNORE INTO cities (name, name_en, lat, lng, time_to_shelter) VALUES (?, ?, ?, ?, ?)`)
@@ -244,7 +260,7 @@ export function registerAlertRoutes(app) {
   });
 
   // Stop active alert (end drill) — no body required
-  app.post('/api/alerts/stop', { config: { rawBody: false } }, async (request, reply) => {
+  app.post('/api/alerts/stop', { config: { rawBody: false }, preHandler: adminGuard }, async (request, reply) => {
     const active = db.prepare('SELECT _id FROM alerts WHERE ended_at IS NULL').all();
     if (active.length === 0) return { success: true, message: 'No active alerts' };
 

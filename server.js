@@ -15,6 +15,7 @@ import { logger } from './core/logger.js';
 import { registerSharedRoutes } from './lib/shared/sharedAdminRoutes.js';
 import { createDatabaseRoutes } from './lib/shared/databaseRoutes.js';
 import { dashboardProviders } from './services/admin/adminRoutes.js';
+import { adminGuard } from './services/admin/adminGuard.js';
 import { registerAuthRoutes } from './services/auth/authRoutes.js';
 import { registerShelterRoutes } from './services/shelters/shelterRoutes.js';
 import { registerAlertRoutes } from './services/alerts/alertHandler.js';
@@ -78,8 +79,8 @@ app.register(fastifyStatic, {
   decorateReply: false,
 });
 
-// ─── Shared dashboard routes ──
-registerSharedRoutes(app, dashboardProviders);
+// ─── Shared dashboard routes (auth enabled when ADMIN_SECRET is set) ──
+registerSharedRoutes(app, dashboardProviders, { adminSecret: config.admin.secret });
 
 // ─── Auth routes ──
 registerAuthRoutes(app);
@@ -137,17 +138,20 @@ app.get('/host', async (request, reply) => {
   return reply.sendFile('host.html');
 });
 
-// ─── Database browser ──
-app.register(createDatabaseRoutes({
-  query: sqliteQuery,
-  tableConsumers: TABLE_CONSUMERS,
-  tableSources: TABLE_SOURCES,
-  scanFiles: SCAN_FILES,
-  projectRoot: __dirname,
-  cacheDir: join(__dirname, 'data'),
-  projectName: 'שכן מגן',
-  dialect: 'sqlite',
-}));
+// ─── Database browser (admin only — dumps full tables incl. host phone numbers) ──
+app.register(async (scope) => {
+  scope.addHook('preHandler', adminGuard);
+  scope.register(createDatabaseRoutes({
+    query: sqliteQuery,
+    tableConsumers: TABLE_CONSUMERS,
+    tableSources: TABLE_SOURCES,
+    scanFiles: SCAN_FILES,
+    projectRoot: __dirname,
+    cacheDir: join(__dirname, 'data'),
+    projectName: 'שכן מגן',
+    dialect: 'sqlite',
+  }));
+});
 
 // ─── Start ───────────────────────────────
 try {

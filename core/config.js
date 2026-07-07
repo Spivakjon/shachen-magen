@@ -8,6 +8,11 @@ export const config = {
   admin: {
     secret: process.env.ADMIN_SECRET || '',
   },
+  auth: {
+    // JWT signing secret — dedicated var, falls back to ADMIN_SECRET.
+    // Empty means authRoutes generates a random per-boot secret (tokens die on restart).
+    jwtSecret: process.env.JWT_SECRET || process.env.ADMIN_SECRET || '',
+  },
   push: {
     publicKey:  process.env.VAPID_PUBLIC_KEY  || '',
     privateKey: process.env.VAPID_PRIVATE_KEY || '',

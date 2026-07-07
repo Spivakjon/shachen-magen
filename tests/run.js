@@ -1,5 +1,8 @@
 // שכן מגן — Test suite
+import 'dotenv/config';
 const BASE = 'http://localhost:3011';
+// Admin endpoints require auth when ADMIN_SECRET is set — tests authenticate via x-admin-secret
+const adminHdr = process.env.ADMIN_SECRET ? { 'x-admin-secret': process.env.ADMIN_SECRET } : {};
 let passed = 0, failed = 0;
 
 async function test(name, fn) {
@@ -107,14 +110,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'fail'); }
   });
 
   // ── Alerts ──
-  await fetch(BASE + '/api/alerts/stop', { method: 'POST' }); // clean
+  await fetch(BASE + '/api/alerts/stop', { method: 'POST', headers: adminHdr }); // clean
 
   await test('No active alert', async () => {
     const d = await (await fetch(BASE + '/api/alerts/active')).json();
     assert(!d.alert);
   });
   await test('Drill alert', async () => {
-    const d = await (await fetch(BASE + '/api/alerts/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cities: 'תל מונד', timeToShelter: 30 }) })).json();
+    const d = await (await fetch(BASE + '/api/alerts/test', { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminHdr }, body: JSON.stringify({ cities: 'תל מונד', timeToShelter: 30 }) })).json();
     assert(d.success);
   });
   await test('Active alert after drill', async () => {
@@ -130,7 +133,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'fail'); }
     assert(d.shelters[0].is_active);
   });
   await test('Stop alert', async () => {
-    const d = await (await fetch(BASE + '/api/alerts/stop', { method: 'POST' })).json();
+    const d = await (await fetch(BASE + '/api/alerts/stop', { method: 'POST', headers: adminHdr })).json();
     assert(d.success && d.stopped >= 1);
   });
   await test('All closed after stop', async () => {
@@ -150,12 +153,21 @@ function assert(c, m) { if (!c) throw new Error(m || 'fail'); }
 
   // ── Admin ──
   await test('Admin stats', async () => {
-    const d = await (await fetch(BASE + '/api/admin/stats')).json();
+    const d = await (await fetch(BASE + '/api/admin/stats', { headers: adminHdr })).json();
     assert(d.totalHosts > 0);
   });
   await test('Admin hosts', async () => {
-    const d = await (await fetch(BASE + '/api/admin/hosts')).json();
+    const d = await (await fetch(BASE + '/api/admin/hosts', { headers: adminHdr })).json();
     assert(d.hosts.length > 0);
+  });
+  await test('Admin API rejects wrong secret', async () => {
+    if (!process.env.ADMIN_SECRET) return; // auth disabled without a secret
+    const r = await fetch(BASE + '/api/admin/hosts', { headers: { 'x-admin-secret': 'wrong-secret-value' } });
+    assert(r.status === 401, 'got ' + r.status);
+  });
+  await test('OTP rejects invalid phone', async () => {
+    const r = await fetch(BASE + '/api/auth/send-otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: '+4478001111' }) });
+    assert(r.status === 400, 'got ' + r.status);
   });
   await test('Push VAPID key', async () => {
     const d = await (await fetch(BASE + '/api/push/vapid-key')).json();

@@ -1,7 +1,7 @@
 // services/alerts/alertPoller.js — Pikud HaOref API polling
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
-import { handleNewAlert } from './alertHandler.js';
+import { handleNewAlert, sweepStaleAlerts } from './alertHandler.js';
 
 // Pikud HaOref real-time alerts API
 // Primary endpoint (current), fallback to legacy
@@ -10,6 +10,7 @@ const PIKUD_HAOREF_URLS = [
 ];
 
 let pollTimer = null;
+let sweepTimer = null;
 let lastAlertId = null;
 let consecutiveFailures = 0;
 
@@ -23,6 +24,11 @@ export function startAlertPoller() {
 
   pollTimer = setInterval(pollAlerts, config.alerts.pollInterval);
   pollAlerts();
+
+  // Sweep stale alerts every minute — covers alerts whose in-process
+  // auto-deactivation timer was lost on a server restart
+  sweepTimer = setInterval(() => sweepStaleAlerts(), 60 * 1000);
+  sweepStaleAlerts();
 }
 
 export function stopAlertPoller() {
@@ -30,6 +36,10 @@ export function stopAlertPoller() {
     clearInterval(pollTimer);
     pollTimer = null;
     logger.info('Alert poller stopped');
+  }
+  if (sweepTimer) {
+    clearInterval(sweepTimer);
+    sweepTimer = null;
   }
 }
 
@@ -55,20 +65,25 @@ async function pollAlerts() {
       const text = await response.text();
       consecutiveFailures = 0; // reset on successful fetch
 
-      if (!text || text.trim() === '' || text.trim() === '[]') return; // No active alerts — normal
+      // Strip BOM before parsing — oref.org.il serves the JSON with a UTF-8 BOM,
+      // which would otherwise make JSON.parse fail and a real alert look like "no alerts"
+      const cleaned = text.replace(/^\uFEFF/, '').trim();
+      if (!cleaned || cleaned === '[]') return; // No active alerts — normal
 
       let alerts;
       try {
-        alerts = JSON.parse(text);
+        alerts = JSON.parse(cleaned);
       } catch {
-        return; // BOM or invalid JSON = no alerts
+        logger.warn({ sample: cleaned.slice(0, 120) }, 'Alert poll — unparseable response');
+        return;
       }
 
       if (!Array.isArray(alerts) || alerts.length === 0) return;
 
-      // Filter for monitored cities
+      // Filter for monitored cities (empty alert city must not match everything)
       const relevantAlerts = alerts.filter(a => {
         const alertCity = a.data || a.title || '';
+        if (!alertCity) return false;
         return config.alerts.monitoredCities.some(city =>
           alertCity.includes(city) || city.includes(alertCity)
         );
