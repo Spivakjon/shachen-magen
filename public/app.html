@@ -372,10 +372,12 @@ let host=null, uLat=null, uLng=null, mode=null; // 'host'|'seeker'
 let _map=null,_markers=[],_uMarker=null;
 let activeAlert=null,timerInt=null,shelters=[],shelterPoll=null;
 let alertDismissed=false,currentAlertId=null,regToken=null;
+let navigatedTo=new Set(),arrivedAt=new Set(); // seeker "on my way" / "arrived" state (survives 5s re-render)
 
 // Expose globals
 Object.assign(window,{doSendOTP,doVerify,doRegister,skipLogin,setMode,navTo,
-  doActivate,doDeactivate,doDismiss,doToggleAlways,doEditShelter,closeEdit,doSaveEdit,doLogout});
+  doActivate,doDeactivate,doDismiss,doToggleAlways,doEditShelter,closeEdit,doSaveEdit,doLogout,
+  doNavigate,doArrived});
 
 // ── Init ──
 (async()=>{
@@ -742,6 +744,7 @@ function renderShelterList(){
 
     if(isAlert&&isOpen){
       // During alert — open shelter: show name, phone, notes, call button
+      const nav=navigatedTo.has(s._id), arr=arrivedAt.has(s._id);
       return `<div class="sc ${i===0?'near':''}">
         <div class="sc-top">
           <div class="sc-host">
@@ -760,9 +763,12 @@ function renderShelterList(){
         <div class="sc-dets"><span>🏢 קומה ${s.floor}</span><span>👥 עד ${s.capacity}</span>${s.accessibility?'<span>♿ נגיש</span>':''}</div>
         ${s.notes?`<div class="sc-note"><span>💡</span>${esc(s.notes)}</div>`:''}
         <div class="btns">
-          <button class="btn btn-g" onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=walking','_blank')">🗺️ נווט</button>
+          <button class="btn btn-g" onclick="doNavigate(${s._id},${s.lat},${s.lng})">🗺️ נווט</button>
           <button class="btn btn-b" onclick="location.href='tel:${esc(s.phone)}'">📞 חייג</button>
         </div>
+        ${nav?(arr
+          ?`<button class="btn btn-s" style="margin-top:8px;width:100%;opacity:.6;" disabled>✅ תודה, שמחים שהגעת בשלום</button>`
+          :`<button class="btn btn-s" style="margin-top:8px;width:100%;color:#34d399;" onclick="doArrived(${s._id})">✅ הגעתי בשלום</button>`):''}
       </div>`;
     }
 
@@ -789,6 +795,24 @@ function renderShelterList(){
       <div class="sc-dets"><span>🏢 קומה ${s.floor}</span><span>👥 עד ${s.capacity}</span>${s.accessibility?'<span>♿ נגיש</span>':''}</div>
     </div>`;
   }).join('');
+}
+
+// ── Seeker actions: on_my_way / arrived ──
+async function doNavigate(id,lat,lng){
+  if(!navigatedTo.has(id)){
+    navigatedTo.add(id);
+    // record "on my way" — feeds host's "בדרך" counter + seeker_events
+    api('POST',`/api/shelters/${id}/events`,{event_type:'on_my_way',lat:uLat,lng:uLng}).catch(()=>{});
+    renderShelterList(); // reveal "הגעתי בשלום" without waiting for next poll
+  }
+  window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=walking`,'_blank');
+}
+
+async function doArrived(id){
+  if(arrivedAt.has(id))return;
+  arrivedAt.add(id);
+  api('POST',`/api/shelters/${id}/events`,{event_type:'arrived',lat:uLat,lng:uLng}).catch(()=>{});
+  renderShelterList();
 }
 
 function renderMarkers(){
