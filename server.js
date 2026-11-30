@@ -138,6 +138,14 @@ app.get('/host', async (request, reply) => {
   return reply.sendFile('host.html');
 });
 
+app.get('/accessibility', async (request, reply) => {
+  return reply.sendFile('accessibility.html');
+});
+
+app.get('/privacy', async (request, reply) => {
+  return reply.sendFile('privacy.html');
+});
+
 // ─── Database browser (admin only — dumps full tables incl. host phone numbers) ──
 app.register(async (scope) => {
   scope.addHook('preHandler', adminGuard);
